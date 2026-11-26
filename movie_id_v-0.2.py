@@ -112,14 +112,11 @@ def rename_folder_and_files(movies_dir, folder, new_folder_name, log_fn):
     Rename a folder and any media files inside it whose names contain
     the original folder name. Returns a dict describing what changed,
     for use in the undo log. Returns None on failure.
-    The caller is responsible for writing summary + expandable file detail
-    to the log — this function only returns the data.
     """
     old_folder_path = os.path.join(movies_dir, folder)
     new_folder_path = os.path.join(movies_dir, new_folder_name)
 
     file_renames = []  # list of {old, new} for files inside
-    file_errors  = []
 
     # ── Rename matching files inside the folder first ──
     try:
@@ -137,21 +134,16 @@ def rename_folder_and_files(movies_dir, folder, new_folder_name, log_fn):
 
             old_file = os.path.join(old_folder_path, filename)
             new_file = os.path.join(old_folder_path, new_filename)
-            try:
-                os.rename(old_file, new_file)
-                file_renames.append({"old": filename, "new": new_filename})
-            except OSError as e:
-                file_errors.append(f"{filename}: {e}")
+            os.rename(old_file, new_file)
+            file_renames.append({"old": filename, "new": new_filename})
+            log_fn(f"          📄 {filename}  →  {new_filename}")
     except OSError as e:
-        log_fn(f"          ✗ Could not read folder contents: {e}")
-
-    if file_errors:
-        for err in file_errors:
-            log_fn(f"          ✗ File rename error: {err}")
+        log_fn(f"          ✗ File rename error: {e}")
 
     # ── Rename the folder itself ──
     try:
         os.rename(old_folder_path, new_folder_path)
+        log_fn(f"          ✓ Folder renamed")
     except OSError as e:
         log_fn(f"          ✗ Folder rename failed: {e}")
         return None
@@ -236,13 +228,6 @@ def process_movies(movies_dir, do_rename=False, log_fn=print,
             if entry:
                 session["renames"].append(entry)
                 counts["renamed"] += 1
-                n_files = len(entry["files"])
-                if n_files:
-                    log_fn(f"          📁 Folder renamed  |  📄 {n_files} file(s) renamed inside")
-                    for fr in entry["files"]:
-                        log_fn(f"             • {fr['old']}  →  {fr['new']}")
-                else:
-                    log_fn(f"          📁 Folder renamed  |  no matching files inside")
             else:
                 counts["failed"] += 1
         else:
@@ -362,31 +347,13 @@ class UndoWindow(tk.Toplevel):
         self._load_session()
 
     def _load_session(self, event=None):
-        """
-        Populate the rename list for the currently selected session.
-        Each folder entry is followed by indented file detail lines.
-        We track which listbox rows map to which rename index so that
-        selecting a file-detail row still undoes its parent folder.
-        """
+        """Populate the rename list for the currently selected session."""
         idx = self.session_menu.current()
         self.rename_list.delete(0, "end")
-        # Maps listbox row index → rename index in session["renames"]
-        self._row_to_rename_idx = {}
-        row = 0
-        for ri, r in enumerate(self.sessions[idx]["renames"]):
-            n_files = len(r.get("files", []))
-            summary = (f"📁  {r['new_folder']}  →  {r['old_folder']}"
-                       f"  [{n_files} file(s)]")
-            self.rename_list.insert("end", summary)
-            self.rename_list.itemconfig(row, fg="#000000")
-            self._row_to_rename_idx[row] = ri
-            row += 1
-            for fr in r.get("files", []):
-                detail = f"    📄  {fr['new']}  →  {fr['old']}"
-                self.rename_list.insert("end", detail)
-                self.rename_list.itemconfig(row, fg="#555555")
-                self._row_to_rename_idx[row] = ri  # same parent rename
-                row += 1
+        for r in self.sessions[idx]["renames"]:
+            self.rename_list.insert(
+                "end", f"{r['new_folder']}  →  {r['old_folder']}"
+            )
 
     def _log(self, msg):
         self.log.config(state="normal")
@@ -417,24 +384,20 @@ class UndoWindow(tk.Toplevel):
                 continue
 
             # ── Restore files inside the folder first ──
-            restored_files = []
             for frename in files:
                 old_file = os.path.join(new_path, frename["old"])
                 new_file = os.path.join(new_path, frename["new"])
                 if os.path.exists(new_file):
                     try:
                         os.rename(new_file, old_file)
-                        restored_files.append(frename)
+                        self._log(f"  📄 Restored: {frename['new']}  →  {frename['old']}")
                     except OSError as e:
-                        self._log(f"  ✗ File restore failed: {frename['new']}: {e}")
+                        self._log(f"  ✗ File restore failed: {e}")
 
             # ── Restore the folder ──
             try:
                 os.rename(new_path, old_path)
-                n = len(restored_files)
-                self._log(f"✓ Restored: {new_folder}  →  {old_folder}  [{n} file(s)]")
-                for fr in restored_files:
-                    self._log(f"    📄 {fr['new']}  →  {fr['old']}")
+                self._log(f"✓ Restored: {new_folder}  →  {old_folder}")
                 undone.append(ri)
             except OSError as e:
                 self._log(f"✗ Folder restore failed: {new_folder}: {e}")
@@ -454,23 +417,18 @@ class UndoWindow(tk.Toplevel):
         self._refresh_after_undo()
 
     def _undo_selected(self):
-        session_idx  = self.session_menu.current()
-        selected     = self.rename_list.curselection()
+        session_idx = self.session_menu.current()
+        selected    = self.rename_list.curselection()
         if not selected:
             messagebox.showinfo("Nothing selected",
                                 "Select one or more renames from the list first.")
             return
-        # Resolve selected rows → unique rename indices (file rows map to parent)
-        rename_indices = sorted(set(
-            self._row_to_rename_idx[row] for row in selected
-            if row in self._row_to_rename_idx
-        ))
         if not messagebox.askyesno(
             "Confirm undo",
-            f"Restore {len(rename_indices)} folder(s) and their files?"
+            f"Restore {len(selected)} folder(s) to their original names?"
         ):
             return
-        self._do_undo(session_idx, rename_indices)
+        self._do_undo(session_idx, list(selected))
 
     def _undo_session(self):
         session_idx = self.session_menu.current()
@@ -762,14 +720,6 @@ class ReviewQueue(tk.Toplevel):
                 if entry:
                     session["renames"].append(entry)
                     renamed += 1
-                    n_files = len(entry["files"])
-                    if n_files:
-                        write(f"          📁 Folder renamed  |  "
-                              f"📄 {n_files} file(s) renamed inside")
-                        for fr in entry["files"]:
-                            write(f"             • {fr['old']}  →  {fr['new']}")
-                    else:
-                        write(f"          📁 Folder renamed  |  no matching files inside")
                 else:
                     failed += 1
             else:

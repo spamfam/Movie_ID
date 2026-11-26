@@ -5,6 +5,8 @@ A Python tool that recursively scans a directory of movie folders and uses the [
 
 Comes with a full **tkinter GUI** for interactive review and an **undo system** so nothing is ever permanent.
 
+   > **Companion tool:** [Movie_Database](https://github.com/spamfam/Movie_Database) reads the folder names this tool creates and fills in a spreadsheet with each movie's year and ID.
+
 ---
 
 ## Features
